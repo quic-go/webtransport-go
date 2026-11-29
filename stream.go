@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/quic-go/quic-go"
+	"github.com/quic-go/quic-go/http3"
 )
 
 // Stream is a bidirectional WebTransport stream.
@@ -137,6 +138,19 @@ func maybeConvertStreamError(err error) error {
 		}
 	}
 	return err
+}
+
+// rejectStream cancels both directions of an incoming stream and releases its stream credit.
+func rejectStream(str *quic.Stream, code http3.ErrCode) {
+	str.CancelRead(quic.StreamErrorCode(code))
+	str.CancelWrite(quic.StreamErrorCode(code))
+	str.ReleaseStreamCredit()
+}
+
+// rejectUniStream cancels an incoming unidirectional stream and releases its stream credit.
+func rejectUniStream(str *quic.ReceiveStream, code http3.ErrCode) {
+	str.CancelRead(quic.StreamErrorCode(code))
+	str.ReleaseStreamCredit()
 }
 
 func isTimeoutError(err error) bool {

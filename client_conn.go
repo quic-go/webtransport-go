@@ -81,6 +81,7 @@ func (d *Transport) NewClientConn(qconn *quic.Conn) (*ClientConn, error) {
 			go func() {
 				typ, err := quicvarint.Peek(str)
 				if err != nil {
+					rejectStream(str, http3.ErrCodeGeneralProtocolError)
 					return
 				}
 				if typ != webTransportFrameType {
@@ -90,11 +91,13 @@ func (d *Transport) NewClientConn(qconn *quic.Conn) (*ClientConn, error) {
 				r := &byteCountingReader{ByteReader: quicvarint.NewReader(str)}
 				// read the frame type (already peeked above)
 				if _, err := quicvarint.Read(r); err != nil {
+					rejectStream(str, http3.ErrCodeGeneralProtocolError)
 					return
 				}
 				// read the session ID
 				id, err := quicvarint.Read(r)
 				if err != nil {
+					rejectStream(str, http3.ErrCodeGeneralProtocolError)
 					return
 				}
 				if !isValidSessionID(id) {
@@ -116,6 +119,8 @@ func (d *Transport) NewClientConn(qconn *quic.Conn) (*ClientConn, error) {
 			go func() {
 				typ, err := quicvarint.Peek(str)
 				if err != nil {
+					// The peer may close a unidirectional stream before sending the stream type (RFC 9114, Section 6.2).
+					rejectUniStream(str, http3.ErrCodeNoError)
 					return
 				}
 				if typ != webTransportUniStreamType {
@@ -125,12 +130,13 @@ func (d *Transport) NewClientConn(qconn *quic.Conn) (*ClientConn, error) {
 				r := &byteCountingReader{ByteReader: quicvarint.NewReader(str)}
 				// read the stream type (already peeked above)
 				if _, err := quicvarint.Read(r); err != nil {
+					rejectUniStream(str, http3.ErrCodeGeneralProtocolError)
 					return
 				}
 				// read the session ID
 				id, err := quicvarint.Read(r)
 				if err != nil {
-					str.CancelRead(quic.StreamErrorCode(http3.ErrCodeGeneralProtocolError))
+					rejectUniStream(str, http3.ErrCodeGeneralProtocolError)
 					return
 				}
 				if !isValidSessionID(id) {
