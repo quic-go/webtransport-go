@@ -120,6 +120,14 @@ func TestSendStreamContext(t *testing.T) {
 		t.Fatal("context not canceled")
 	}
 
+	// the peer's error takes precedence over a later CancelWrite
+	sendStr, recvStr = newUniStreamPair(t)
+	str = newSendStream(sendStr, nil, nil, nil, func() {})
+	recvStr.CancelRead(webtransportCodeToHTTPCode(42))
+	<-sendStr.Context().Done()
+	str.CancelWrite(7)
+	require.ErrorIs(t, context.Cause(str.Context()), &StreamError{ErrorCode: 42, Remote: true})
+
 	sendStr, _ = newUniStreamPair(t)
 	str = newSendStream(sendStr, nil, nil, nil, func() {})
 	require.NoError(t, str.Close())

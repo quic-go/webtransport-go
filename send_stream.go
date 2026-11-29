@@ -68,8 +68,7 @@ func newSendStream(
 	ctx, ctxCancel := context.WithCancelCause(context.WithoutCancel(str.Context()))
 	context.AfterFunc(str.Context(), func() {
 		// After a WT_SESSION_GONE, closing the session (or the stream) cancels the context.
-		cause := context.Cause(str.Context())
-		if strErr, ok := errors.AsType[*quic.StreamError](cause); !ok || strErr.ErrorCode != WTSessionGoneErrorCode {
+		if cause := context.Cause(str.Context()); !isSessionGone(cause) {
 			ctxCancel(maybeConvertStreamError(cause))
 		}
 	})
@@ -84,6 +83,20 @@ func newSendStream(
 		streamHdr:    hdr,
 		onClose:      onClose,
 	}
+}
+
+func isSessionGone(err error) bool {
+	strErr, ok := errors.AsType[*quic.StreamError](err)
+	return ok && strErr.ErrorCode == WTSessionGoneErrorCode
+}
+
+// cancelContext cancels the context with err,
+// unless the QUIC stream was already canceled (e.g. by the peer) for a reason other than WT_SESSION_GONE.
+func (s *SendStream) cancelContext(err error) {
+	if cause := context.Cause(s.str.Context()); cause != nil && !isSessionGone(cause) {
+		err = maybeConvertStreamError(cause)
+	}
+	s.ctxCancel(err)
 }
 
 // StreamID returns the ID of the underlying QUIC stream.
@@ -241,7 +254,7 @@ func (s *SendStream) maybeSendStreamHeader() error {
 // When called multiple times it is a no-op.
 func (s *SendStream) CancelWrite(e StreamErrorCode) {
 	s.closeCancel(&StreamError{ErrorCode: e})
-	s.ctxCancel(&StreamError{ErrorCode: e})
+	s.cancelContext(&StreamError{ErrorCode: e})
 
 	// if a Goroutine is already sending the header, return immediately
 	s.streamHdrMu.Lock()
@@ -277,7 +290,7 @@ func (s *SendStream) closeWithSession(err error) {
 	s.closeOnce.Do(func() {
 		s.str.CancelWrite(WTSessionGoneErrorCode)
 		s.closeCancel(err)
-		s.ctxCancel(err)
+		s.cancelContext(err)
 	})
 }
 
@@ -285,7 +298,7 @@ func (s *SendStream) closeWithSession(err error) {
 // Future calls to Write are not permitted after calling Close.
 // It must not be called concurrently with [SendStream.Write].
 func (s *SendStream) Close() error {
-	s.ctxCancel(ErrStreamClosed)
+	s.cancelContext(ErrStreamClosed)
 
 	// if a Goroutine is already sending the header, return immediately
 	s.streamHdrMu.Lock()
