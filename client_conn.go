@@ -30,7 +30,8 @@ type ClientConn struct {
 var _ http.RoundTripper = &ClientConn{}
 
 // NewClientConn creates a WebTransport client connection on an existing QUIC connection.
-// The QUIC connection must have datagrams and stream reset partial delivery enabled on both endpoints.
+// The QUIC connection must have datagrams and stream reset partial delivery enabled on both endpoints,
+// and stream credit release enabled locally.
 // It must only be called once per QUIC connection.
 // The caller owns the QUIC connection and closes it when done.
 func (d *Transport) NewClientConn(qconn *quic.Conn) (*ClientConn, error) {
@@ -41,6 +42,9 @@ func (d *Transport) NewClientConn(qconn *quic.Conn) (*ClientConn, error) {
 	}
 	if !state.SupportsStreamResetPartialDelivery.Local {
 		return nil, errors.New("webtransport: stream reset partial delivery required, enable it via QUICConfig.EnableStreamResetPartialDelivery")
+	}
+	if !state.RequireStreamCreditRelease {
+		return nil, errors.New("webtransport: stream credit release required, enable it via QUICConfig.RequireStreamCreditRelease")
 	}
 
 	var config Config

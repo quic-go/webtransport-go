@@ -64,6 +64,7 @@ func newConnPair(t *testing.T, clientConn, serverConn net.PacketConn) (client, s
 			InitialConnectionReceiveWindow:   1 << 60,
 			EnableDatagrams:                  true,
 			EnableStreamResetPartialDelivery: true,
+			RequireStreamCreditRelease:       true,
 		},
 	)
 }
@@ -110,6 +111,22 @@ func newConnPairWithServerConfig(t *testing.T, clientConn, serverConn net.Packet
 		t.Fatal("timeout")
 	}
 	return cl, conn
+}
+
+func TestRequireStreamCreditRelease(t *testing.T) {
+	// neither connection has stream credit release enabled
+	clientConn, serverConn := newConnPairWithServerConfig(t, newUDPConnLocalhost(t), newUDPConnLocalhost(t), &quic.Config{
+		EnableDatagrams:                  true,
+		EnableStreamResetPartialDelivery: true,
+	})
+
+	s := Server{H3: &http3.Server{TLSConfig: TLSConf}}
+	require.ErrorContains(t, s.ServeQUICConn(serverConn), "stream credit release required")
+
+	tr := &Transport{}
+	defer tr.Close()
+	_, err := tr.NewClientConn(clientConn)
+	require.ErrorContains(t, err, "stream credit release required")
 }
 
 func TestServerRejectsQUICConnAfterClose(t *testing.T) {

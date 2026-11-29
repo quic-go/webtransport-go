@@ -141,7 +141,7 @@ func TestClientConnChecksServerQUICSupportOnDial(t *testing.T) {
 					ServerName: "localhost",
 					NextProtos: []string{http3.NextProtoH3},
 				},
-				&quic.Config{EnableDatagrams: true, EnableStreamResetPartialDelivery: true},
+				&quic.Config{EnableDatagrams: true, EnableStreamResetPartialDelivery: true, RequireStreamCreditRelease: true},
 			)
 			require.NoError(t, err)
 			defer qconn.CloseWithError(0, "")

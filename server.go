@@ -179,6 +179,7 @@ func (s *Server) serve(conn net.PacketConn) error {
 }
 
 // ServeQUICConn serves a single QUIC connection.
+// The QUIC connection must have datagrams, stream reset partial delivery and stream credit release enabled.
 func (s *Server) ServeQUICConn(conn *quic.Conn) error {
 	connState := conn.ConnectionState()
 	if !connState.SupportsDatagrams.Local {
@@ -186,6 +187,9 @@ func (s *Server) ServeQUICConn(conn *quic.Conn) error {
 	}
 	if !connState.SupportsStreamResetPartialDelivery.Local {
 		return errors.New("webtransport: QUIC Stream Resets with Partial Delivery required, enable it via QUICConfig.EnableStreamResetPartialDelivery")
+	}
+	if !connState.RequireStreamCreditRelease {
+		return errors.New("webtransport: QUIC stream credit release required, enable it via QUICConfig.RequireStreamCreditRelease")
 	}
 	if err := s.initialize(); err != nil {
 		return err
