@@ -12,11 +12,23 @@ import (
 )
 
 func TestReceiveStreamSessionGone(t *testing.T) {
+	t.Run("session closed", func(t *testing.T) {
+		testReceiveStreamSessionGone(t, func(str *ReceiveStream) { str.closeWithSession(assert.AnError) }, assert.AnError)
+	})
+	t.Run("CancelRead", func(t *testing.T) {
+		testReceiveStreamSessionGone(t, func(str *ReceiveStream) { str.CancelRead(1337) }, &StreamError{ErrorCode: 1337})
+	})
+}
+
+func testReceiveStreamSessionGone(t *testing.T, unblock func(*ReceiveStream), expectedErr error) {
 	sendStr, recvStr := newUniStreamPair(t)
 	str := newReceiveStream(recvStr, 0, func() {}, nil, nil)
 
 	// simulate remote side sending WTSessionGoneErrorCode
 	sendStr.CancelWrite(WTSessionGoneErrorCode)
+	// wait for the reset to be received
+	_, err := recvStr.Read([]byte{0})
+	require.Error(t, err)
 
 	errChan := make(chan error, 1)
 	go func() {
@@ -32,11 +44,11 @@ func TestReceiveStreamSessionGone(t *testing.T) {
 	case <-time.After(scaleDuration(10 * time.Millisecond)):
 	}
 
-	str.closeWithSession(assert.AnError)
+	unblock(str)
 
 	select {
 	case err := <-errChan:
-		require.ErrorIs(t, err, assert.AnError)
+		require.ErrorIs(t, err, expectedErr)
 	case <-time.After(scaleDuration(10 * time.Millisecond)):
 		t.Fatal("Read didn't unblock")
 	}

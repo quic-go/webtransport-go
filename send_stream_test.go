@@ -59,6 +59,15 @@ func TestSendStreamClose(t *testing.T) {
 }
 
 func TestSendStreamSessionGone(t *testing.T) {
+	t.Run("session closed", func(t *testing.T) {
+		testSendStreamSessionGone(t, func(str *SendStream) { str.closeWithSession(assert.AnError) }, assert.AnError)
+	})
+	t.Run("CancelWrite", func(t *testing.T) {
+		testSendStreamSessionGone(t, func(str *SendStream) { str.CancelWrite(1337) }, &StreamError{ErrorCode: 1337})
+	})
+}
+
+func testSendStreamSessionGone(t *testing.T, unblock func(*SendStream), expectedErr error) {
 	sendStr, recvStr := newUniStreamPair(t)
 	str := newSendStream(sendStr, nil, nil, nil, func() {})
 
@@ -82,11 +91,11 @@ func TestSendStreamSessionGone(t *testing.T) {
 	case <-time.After(scaleDuration(10 * time.Millisecond)):
 	}
 
-	str.closeWithSession(assert.AnError)
+	unblock(str)
 
 	select {
 	case err := <-errChan:
-		require.ErrorIs(t, err, assert.AnError)
+		require.ErrorIs(t, err, expectedErr)
 	case <-time.After(scaleDuration(10 * time.Millisecond)):
 		t.Fatal("Write didn't unblock")
 	}

@@ -44,8 +44,10 @@ type SendStream struct {
 	onClose func() // to remove the stream from the streamsMap
 
 	closeOnce sync.Once
-	closed    chan struct{}
-	closeErr  error
+	// Canceled by closeWithSession and CancelWrite.
+	// Write blocked on a WT_SESSION_GONE returns the cause.
+	closeCtx    context.Context
+	closeCancel context.CancelCauseFunc
 
 	deadlineMu       sync.Mutex
 	writeDeadline    time.Time
@@ -59,11 +61,13 @@ func newSendStream(
 	queueCapsule func(capsule),
 	onClose func(),
 ) *SendStream {
+	closeCtx, closeCancel := context.WithCancelCause(context.Background())
 	return &SendStream{
 		str:          str,
 		fc:           fc,
 		queueCapsule: queueCapsule,
-		closed:       make(chan struct{}),
+		closeCtx:     closeCtx,
+		closeCancel:  closeCancel,
 		streamHdr:    hdr,
 		onClose:      onClose,
 	}
@@ -115,8 +119,8 @@ func (s *SendStream) handleSessionGoneError() error {
 			}
 		}
 		select {
-		case <-s.closed:
-			return s.closeErr
+		case <-s.closeCtx.Done():
+			return context.Cause(s.closeCtx)
 		case <-timerCh:
 			return os.ErrDeadlineExceeded
 		case <-s.deadlineNotifyCh:
@@ -222,6 +226,8 @@ func (s *SendStream) maybeSendStreamHeader() error {
 // Write will unblock immediately, and future calls to Write will fail.
 // When called multiple times it is a no-op.
 func (s *SendStream) CancelWrite(e StreamErrorCode) {
+	s.closeCancel(&StreamError{ErrorCode: e})
+
 	// if a Goroutine is already sending the header, return immediately
 	s.streamHdrMu.Lock()
 	if s.writeErr != nil {
@@ -254,9 +260,8 @@ func (s *SendStream) CancelWrite(e StreamErrorCode) {
 
 func (s *SendStream) closeWithSession(err error) {
 	s.closeOnce.Do(func() {
-		s.closeErr = err
 		s.str.CancelWrite(WTSessionGoneErrorCode)
-		close(s.closed)
+		s.closeCancel(err)
 	})
 }
 
