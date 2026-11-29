@@ -45,6 +45,7 @@ func (s *Stream) StreamID() quic.StreamID {
 // Write writes data to the stream.
 // Write can be made to time out using [Stream.SetWriteDeadline] or [Stream.SetDeadline].
 // If the stream was canceled, the error is a [StreamError].
+// If the stream was closed, the error is [ErrStreamClosed].
 func (s *Stream) Write(b []byte) (int, error) {
 	return s.sendStr.Write(b)
 }
@@ -124,6 +125,9 @@ func (s *Stream) SetDeadline(t time.Time) error {
 func maybeConvertStreamError(err error) error {
 	if err == nil {
 		return nil
+	}
+	if errors.Is(err, quic.ErrStreamClosed) {
+		return ErrStreamClosed
 	}
 	if streamErr, ok := errors.AsType[*quic.StreamError](err); ok {
 		errorCode, cerr := httpCodeToWebtransportCode(streamErr.ErrorCode)

@@ -2,7 +2,6 @@ package webtransport
 
 import (
 	"context"
-	"errors"
 	"io"
 	"os"
 	"testing"
@@ -98,6 +97,66 @@ func testSendStreamSessionGone(t *testing.T, unblock func(*SendStream), expected
 		require.ErrorIs(t, err, expectedErr)
 	case <-time.After(scaleDuration(10 * time.Millisecond)):
 		t.Fatal("Write didn't unblock")
+	}
+}
+
+type ctxSendStream struct {
+	*quic.SendStream
+	ctx context.Context
+}
+
+func (s ctxSendStream) Context() context.Context { return s.ctx }
+
+func TestSendStreamContext(t *testing.T) {
+	newStr := func(t *testing.T) (*SendStream, *quic.ReceiveStream) {
+		sendStr, recvStr := newUniStreamPair(t)
+		return newSendStream(sendStr, nil, nil, nil, func() {}), recvStr
+	}
+
+	// the context keeps the values of the QUIC stream's context
+	type ctxKey struct{}
+	sendStr, _ := newUniStreamPair(t)
+	str := newSendStream(ctxSendStream{sendStr, context.WithValue(sendStr.Context(), ctxKey{}, "foo")}, nil, nil, nil, func() {})
+	require.Equal(t, "foo", str.Context().Value(ctxKey{}))
+
+	// Close, CancelWrite and closing the session cancel the context before they return
+	str, _ = newStr(t)
+	require.NoError(t, str.Close())
+	require.ErrorIs(t, context.Cause(str.Context()), ErrStreamClosed)
+	_, err := str.Write([]byte("foo"))
+	require.ErrorIs(t, err, ErrStreamClosed)
+	str, _ = newStr(t)
+	str.CancelWrite(42)
+	require.ErrorIs(t, context.Cause(str.Context()), &StreamError{ErrorCode: 42})
+	str, _ = newStr(t)
+	str.closeWithSession(assert.AnError)
+	require.ErrorIs(t, context.Cause(str.Context()), assert.AnError)
+
+	str, recvStr := newStr(t)
+	recvStr.CancelRead(webtransportCodeToHTTPCode(42))
+	select {
+	case <-str.Context().Done():
+		require.ErrorIs(t, context.Cause(str.Context()), &StreamError{ErrorCode: 42, Remote: true})
+	case <-time.After(scaleDuration(time.Second)):
+		t.Fatal("context not canceled")
+	}
+
+	// after the peer's WT_SESSION_GONE, wait for the session or the stream to be closed, like Write
+	for _, tc := range []struct {
+		close       func(*SendStream)
+		expectedErr error
+	}{
+		{func(s *SendStream) { s.closeWithSession(assert.AnError) }, assert.AnError},
+		{func(s *SendStream) { s.Close() }, ErrStreamClosed},
+		{func(s *SendStream) { s.CancelWrite(42) }, &StreamError{ErrorCode: 42}},
+	} {
+		str, recvStr := newStr(t)
+		recvStr.CancelRead(WTSessionGoneErrorCode)
+		<-str.str.Context().Done()
+		time.Sleep(scaleDuration(10 * time.Millisecond))
+		require.NoError(t, str.Context().Err())
+		tc.close(str)
+		require.ErrorIs(t, context.Cause(str.Context()), tc.expectedErr)
 	}
 }
 
@@ -277,7 +336,7 @@ func TestSendStreamWriteWhileSendingHeaderAsync(t *testing.T) {
 		{
 			name:        "close",
 			stop:        (*SendStream).Close,
-			expectedErr: errors.New("write on closed stream"),
+			expectedErr: ErrStreamClosed,
 		},
 	}
 

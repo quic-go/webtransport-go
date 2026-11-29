@@ -44,10 +44,14 @@ type SendStream struct {
 	onClose func() // to remove the stream from the streamsMap
 
 	closeOnce sync.Once
-	// Canceled by closeWithSession and CancelWrite.
+	// Canceled by closeWithSession, CancelWrite and Close.
 	// Write blocked on a WT_SESSION_GONE returns the cause.
 	closeCtx    context.Context
 	closeCancel context.CancelCauseFunc
+
+	// Canceled by cancelContext, with the cause converted to a WebTransport error.
+	ctx       context.Context
+	ctxCancel context.CancelCauseFunc
 
 	deadlineMu       sync.Mutex
 	writeDeadline    time.Time
@@ -62,14 +66,36 @@ func newSendStream(
 	onClose func(),
 ) *SendStream {
 	closeCtx, closeCancel := context.WithCancelCause(context.Background())
-	return &SendStream{
+	// keep the values of the QUIC stream's context
+	ctx, ctxCancel := context.WithCancelCause(context.WithoutCancel(str.Context()))
+	s := &SendStream{
 		str:          str,
 		fc:           fc,
 		queueCapsule: queueCapsule,
 		closeCtx:     closeCtx,
 		closeCancel:  closeCancel,
+		ctx:          ctx,
+		ctxCancel:    ctxCancel,
 		streamHdr:    hdr,
 		onClose:      onClose,
+	}
+	context.AfterFunc(str.Context(), s.cancelContext)
+	context.AfterFunc(closeCtx, s.cancelContext)
+	return s
+}
+
+// cancelContext cancels the stream's context once the QUIC stream's context is canceled.
+// Close, CancelWrite and closeWithSession call it, so the context is canceled when they return.
+func (s *SendStream) cancelContext() {
+	cause := context.Cause(s.str.Context())
+	// Like Write, wait for the session to be closed to return a meaningful error.
+	if strErr, ok := errors.AsType[*quic.StreamError](cause); ok && strErr.ErrorCode == WTSessionGoneErrorCode {
+		cause = context.Cause(s.closeCtx)
+	} else {
+		cause = maybeConvertStreamError(cause)
+	}
+	if cause != nil {
+		s.ctxCancel(cause)
 	}
 }
 
@@ -81,6 +107,7 @@ func (s *SendStream) StreamID() quic.StreamID {
 // Write writes data to the stream.
 // Write can be made to time out using [SendStream.SetWriteDeadline].
 // If the stream was canceled, the error is a [StreamError].
+// If the stream was closed, the error is [ErrStreamClosed].
 func (s *SendStream) Write(b []byte) (int, error) {
 	n, err := s.write(b)
 	var strErr *quic.StreamError
@@ -255,6 +282,7 @@ func (s *SendStream) CancelWrite(e StreamErrorCode) {
 	s.streamHdrMu.Unlock()
 
 	s.str.CancelWrite(webtransportCodeToHTTPCode(e))
+	s.cancelContext()
 	s.onClose()
 }
 
@@ -262,6 +290,7 @@ func (s *SendStream) closeWithSession(err error) {
 	s.closeOnce.Do(func() {
 		s.str.CancelWrite(WTSessionGoneErrorCode)
 		s.closeCancel(err)
+		s.cancelContext()
 	})
 }
 
@@ -269,6 +298,9 @@ func (s *SendStream) closeWithSession(err error) {
 // Future calls to Write are not permitted after calling Close.
 // It must not be called concurrently with [SendStream.Write].
 func (s *SendStream) Close() error {
+	// Once removed from the streams map, closing the session doesn't cancel closeCtx anymore.
+	s.closeCancel(ErrStreamClosed)
+
 	// if a Goroutine is already sending the header, return immediately
 	s.streamHdrMu.Lock()
 	if s.writeErr != nil {
@@ -279,7 +311,7 @@ func (s *SendStream) Close() error {
 	if len(s.streamHdr) > 0 {
 		// Sending the stream header might block if we are blocked by flow control.
 		// Send a stream header async so that CancelWrite can return immediately.
-		s.writeErr = errors.New("write on closed stream")
+		s.writeErr = ErrStreamClosed
 		streamHdr := s.streamHdr
 		s.streamHdr = nil
 		s.streamHdrMu.Unlock()
@@ -296,16 +328,20 @@ func (s *SendStream) Close() error {
 	s.streamHdrMu.Unlock()
 
 	s.onClose()
-	return maybeConvertStreamError(s.str.Close())
+	err := s.str.Close()
+	s.cancelContext()
+	return maybeConvertStreamError(err)
 }
 
 // The Context is canceled as soon as the write-side of the stream is closed.
 // This happens when Close() or CancelWrite() is called, or when the peer
 // cancels the read-side of their stream.
-// The cancellation cause is set to the error that caused the stream to
-// close, or `context.Canceled` in case the stream is closed without error.
+// The cancellation cause is set to the error that caused the stream to close:
+// [ErrStreamClosed] if Close() was called, and a [StreamError] if the stream was canceled.
+// If the stream was canceled because the session was closed, the Context is only
+// canceled once the session is closed, and the cause is the session's error.
 func (s *SendStream) Context() context.Context {
-	return s.str.Context()
+	return s.ctx
 }
 
 // SetWriteDeadline sets the deadline for future Write calls
