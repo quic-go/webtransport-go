@@ -213,28 +213,6 @@ func TestClientClosesConnectionForInvalidSessionID(t *testing.T) {
 	}
 }
 
-func TestClientReleasesStreamCreditForTruncatedHeaders(t *testing.T) {
-	ln, err := quic.ListenAddr("localhost:0", webtransport.TLSConf, &quic.Config{EnableDatagrams: true, EnableStreamResetPartialDelivery: true})
-	require.NoError(t, err)
-	defer ln.Close()
-
-	tr := &webtransport.Transport{
-		TLSClientConfig: &tls.Config{RootCAs: webtransport.CertPool},
-		QUICConfig:      &quic.Config{EnableDatagrams: true, EnableStreamResetPartialDelivery: true, MaxIncomingStreams: 1, MaxIncomingUniStreams: 1},
-	}
-	defer tr.Close()
-	go func() {
-		_, _, _ = tr.Dial(context.Background(), fmt.Sprintf("https://localhost:%d", ln.Addr().(*net.UDPAddr).Port), nil)
-	}()
-
-	ctx, cancel := context.WithTimeout(t.Context(), scaleDuration(time.Second))
-	defer cancel()
-	conn, err := ln.Accept(ctx)
-	require.NoError(t, err)
-	defer conn.CloseWithError(0, "")
-	openTruncatedStreams(t, conn)
-}
-
 func TestClientWaitForSettingsTimeout(t *testing.T) {
 	ln, err := quic.ListenAddr("localhost:0", webtransport.TLSConf, &quic.Config{EnableDatagrams: true, EnableStreamResetPartialDelivery: true})
 	require.NoError(t, err)

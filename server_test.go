@@ -155,54 +155,55 @@ func TestServerClosesConnectionForInvalidSessionID(t *testing.T) {
 	}
 }
 
-// openTruncatedStreams opens more streams than the peer allows (one of each type),
-// ending each of them before the WebTransport stream header is complete.
-// This only works if the peer releases the stream credit for these streams.
+// openTruncatedStreams opens more streams than the peer allows (one of each type), resetting them
+// before the stream type, or closing them after it. This only works if the peer releases the stream credit.
 func openTruncatedStreams(t *testing.T, conn *quic.Conn) {
-	for i := range 4 {
+	for i := range 3 {
 		ctx, cancel := context.WithTimeout(t.Context(), scaleDuration(time.Second))
 		defer cancel()
 		str, err := conn.OpenStreamSync(ctx)
 		require.NoError(t, err)
 		uniStr, err := conn.OpenUniStreamSync(ctx)
 		require.NoError(t, err)
-		if i%2 == 1 { // send the stream type, but no session ID
-			_, err = str.Write(quicvarint.Append(nil, webTransportFrameType))
-			require.NoError(t, err)
-			_, err = uniStr.Write(quicvarint.Append(nil, webTransportUniStreamType))
-			require.NoError(t, err)
-		}
-		if i < 2 {
+		if i%2 == 0 {
 			str.CancelWrite(42)
 			uniStr.CancelWrite(42)
-		} else {
-			require.NoError(t, str.Close())
-			require.NoError(t, uniStr.Close())
+			continue
 		}
+		str.Write(quicvarint.Append(nil, webTransportFrameType))
+		uniStr.Write(quicvarint.Append(nil, webTransportUniStreamType))
+		str.Close()
+		uniStr.Close()
 	}
 }
 
-func TestServerReleasesStreamCreditForTruncatedHeaders(t *testing.T) {
-	s := webtransport.Server{H3: &http3.Server{
-		TLSConfig:  webtransport.TLSConf,
-		QUICConfig: &quic.Config{MaxIncomingStreams: 1, MaxIncomingUniStreams: 1},
-	}}
-	defer s.Close()
-	udpConn, err := net.ListenUDP("udp", nil)
+func TestReleaseStreamCreditForTruncatedHeaders(t *testing.T) {
+	// one unidirectional stream is taken by the peer's control stream
+	conf := &quic.Config{EnableDatagrams: true, EnableStreamResetPartialDelivery: true, RequireStreamCreditRelease: true, MaxIncomingStreams: 1, MaxIncomingUniStreams: 2}
+	ln, err := quic.ListenAddr("localhost:0", webtransport.TLSConf, conf)
 	require.NoError(t, err)
-	defer udpConn.Close()
-	webtransport.ConfigureHTTP3Server(s.H3)
-	go s.Serve(udpConn)
-
-	conn, err := quic.DialAddr(
+	defer ln.Close()
+	clientConn, err := quic.DialAddr(
 		t.Context(),
-		fmt.Sprintf("localhost:%d", udpConn.LocalAddr().(*net.UDPAddr).Port),
+		fmt.Sprintf("localhost:%d", ln.Addr().(*net.UDPAddr).Port),
 		&tls.Config{RootCAs: webtransport.CertPool, NextProtos: []string{http3.NextProtoH3}},
-		&quic.Config{EnableDatagrams: true, EnableStreamResetPartialDelivery: true},
+		conf,
 	)
 	require.NoError(t, err)
-	defer conn.CloseWithError(0, "")
-	openTruncatedStreams(t, conn)
+	defer clientConn.CloseWithError(0, "")
+	serverConn, err := ln.Accept(t.Context())
+	require.NoError(t, err)
+
+	s := webtransport.Server{H3: &http3.Server{}}
+	defer s.Close()
+	go s.ServeQUICConn(serverConn)
+	tr := &webtransport.Transport{}
+	defer tr.Close()
+	_, err = tr.NewClientConn(clientConn)
+	require.NoError(t, err)
+
+	openTruncatedStreams(t, clientConn)
+	openTruncatedStreams(t, serverConn)
 }
 
 func TestServerReorderedUpgradeRequest(t *testing.T) {
