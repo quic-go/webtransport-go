@@ -52,7 +52,7 @@ func TestSessionPooling(t *testing.T) {
 		ctx,
 		fmt.Sprintf("localhost:%d", addr.Port),
 		&tls.Config{RootCAs: testdata.CertPool, NextProtos: []string{http3.NextProtoH3}},
-		&quic.Config{EnableDatagrams: true, EnableStreamResetPartialDelivery: true},
+		&quic.Config{EnableDatagrams: true, EnableStreamResetPartialDelivery: true, RequireStreamCreditRelease: true},
 	)
 	require.NoError(t, err)
 	defer qconn.CloseWithError(0, "")
