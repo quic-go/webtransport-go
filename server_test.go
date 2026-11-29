@@ -155,6 +155,106 @@ func TestServerClosesConnectionForInvalidSessionID(t *testing.T) {
 	}
 }
 
+type truncatableStream interface {
+	io.WriteCloser
+	CancelWrite(quic.StreamErrorCode)
+	SetReliableBoundary()
+}
+
+// testTruncatedStreamHeaders opens more streams than the peer allows,
+// ending each of them before the WebTransport stream header is complete.
+// This only works if the peer releases the stream credit for these streams.
+// For bidirectional streams, it checks the error code the peer resets the stream with:
+// peekErrCode if the stream ended before the frame type, H3_GENERAL_PROTOCOL_ERROR otherwise.
+func testTruncatedStreamHeaders(t *testing.T, maxStreams int, peekErrCode http3.ErrCode, newConn func(*testing.T) *quic.Conn) {
+	for _, tt := range []struct {
+		name       string
+		streamType uint64
+	}{{"bidirectional", webTransportFrameType}, {"unidirectional", webTransportUniStreamType}} {
+		for _, tc := range []struct {
+			name       string
+			beforeType bool
+			truncate   func(*testing.T, truncatableStream, uint64)
+		}{
+			{"reset before the stream type", true, func(t *testing.T, str truncatableStream, _ uint64) {
+				str.CancelWrite(42)
+			}},
+			{"FIN before the stream type", true, func(t *testing.T, str truncatableStream, _ uint64) {
+				require.NoError(t, str.Close())
+			}},
+			{"FIN after the stream type", false, func(t *testing.T, str truncatableStream, streamType uint64) {
+				_, err := str.Write(quicvarint.Append(nil, streamType))
+				require.NoError(t, err)
+				require.NoError(t, str.Close())
+			}},
+			{"reset after the stream type", false, func(t *testing.T, str truncatableStream, streamType uint64) {
+				_, err := str.Write(quicvarint.Append(nil, streamType))
+				require.NoError(t, err)
+				str.SetReliableBoundary()
+				str.CancelWrite(42)
+			}},
+		} {
+			t.Run(fmt.Sprintf("%s, %s", tt.name, tc.name), func(t *testing.T) {
+				conn := newConn(t)
+				for i := range 3 * maxStreams {
+					ctx, cancel := context.WithTimeout(t.Context(), scaleDuration(time.Second))
+					defer cancel()
+					if tt.streamType == webTransportUniStreamType {
+						str, err := conn.OpenUniStreamSync(ctx)
+						require.NoError(t, err, "opening stream %d", i)
+						tc.truncate(t, str, tt.streamType)
+						continue
+					}
+
+					str, err := conn.OpenStreamSync(ctx)
+					require.NoError(t, err, "opening stream %d", i)
+					tc.truncate(t, str, tt.streamType)
+					errCode := http3.ErrCodeGeneralProtocolError
+					if tc.beforeType {
+						errCode = peekErrCode
+					}
+					str.SetReadDeadline(time.Now().Add(scaleDuration(time.Second)))
+					_, err = str.Read([]byte{0})
+					require.ErrorIs(t, err, &quic.StreamError{
+						StreamID:  str.StreamID(),
+						ErrorCode: quic.StreamErrorCode(errCode),
+						Remote:    true,
+					})
+				}
+			})
+		}
+	}
+}
+
+func TestServerReleasesStreamCreditForTruncatedHeaders(t *testing.T) {
+	const maxStreams = 2
+	s := webtransport.Server{H3: &http3.Server{
+		TLSConfig:  webtransport.TLSConf,
+		QUICConfig: &quic.Config{MaxIncomingStreams: maxStreams, MaxIncomingUniStreams: maxStreams},
+	}}
+	defer s.Close()
+
+	udpConn, err := net.ListenUDP("udp", nil)
+	require.NoError(t, err)
+	defer udpConn.Close()
+	webtransport.ConfigureHTTP3Server(s.H3)
+	go s.Serve(udpConn)
+	addr := fmt.Sprintf("localhost:%d", udpConn.LocalAddr().(*net.UDPAddr).Port)
+
+	// a bidirectional stream might also have been an HTTP/3 request stream
+	testTruncatedStreamHeaders(t, maxStreams, http3.ErrCodeRequestIncomplete, func(t *testing.T) *quic.Conn {
+		conn, err := quic.DialAddr(
+			t.Context(),
+			addr,
+			&tls.Config{RootCAs: webtransport.CertPool, NextProtos: []string{http3.NextProtoH3}},
+			&quic.Config{EnableDatagrams: true, EnableStreamResetPartialDelivery: true},
+		)
+		require.NoError(t, err)
+		t.Cleanup(func() { conn.CloseWithError(0, "") })
+		return conn
+	})
+}
+
 func TestServerReorderedUpgradeRequest(t *testing.T) {
 	s := webtransport.Server{
 		H3: &http3.Server{TLSConfig: webtransport.TLSConf},
