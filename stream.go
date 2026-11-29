@@ -126,9 +126,6 @@ func maybeConvertStreamError(err error) error {
 	if err == nil {
 		return nil
 	}
-	if errors.Is(err, quic.ErrStreamClosed) {
-		return ErrStreamClosed
-	}
 	if streamErr, ok := errors.AsType[*quic.StreamError](err); ok {
 		errorCode, cerr := httpCodeToWebtransportCode(streamErr.ErrorCode)
 		if cerr != nil {

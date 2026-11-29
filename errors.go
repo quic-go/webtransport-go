@@ -54,7 +54,7 @@ const (
 
 // ErrStreamClosed is returned by Write after the stream was closed.
 // It is also the cancellation cause of the stream's Context after Close was called.
-var ErrStreamClosed = errors.New("webtransport: stream closed")
+var ErrStreamClosed = quic.ErrStreamClosed
 
 // StreamError is the error that is returned from stream operations (Read, Write) when the stream is canceled.
 type StreamError struct {
