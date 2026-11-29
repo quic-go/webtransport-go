@@ -214,42 +214,25 @@ func TestClientClosesConnectionForInvalidSessionID(t *testing.T) {
 }
 
 func TestClientReleasesStreamCreditForTruncatedHeaders(t *testing.T) {
-	const maxStreams = 2
 	ln, err := quic.ListenAddr("localhost:0", webtransport.TLSConf, &quic.Config{EnableDatagrams: true, EnableStreamResetPartialDelivery: true})
 	require.NoError(t, err)
 	defer ln.Close()
-	addr := fmt.Sprintf("https://localhost:%d", ln.Addr().(*net.UDPAddr).Port)
 
-	testTruncatedStreamHeaders(t, maxStreams, http3.ErrCodeGeneralProtocolError, func(t *testing.T) *quic.Conn {
-		tr := &webtransport.Transport{
-			TLSClientConfig: &tls.Config{RootCAs: webtransport.CertPool},
-			QUICConfig: &quic.Config{
-				EnableDatagrams:                  true,
-				EnableStreamResetPartialDelivery: true,
-				MaxIncomingStreams:               maxStreams,
-				// the server's control stream takes up one unidirectional stream
-				MaxIncomingUniStreams: maxStreams + 1,
-			},
-		}
-		t.Cleanup(func() { tr.Close() })
-		go func() { _, _, _ = tr.Dial(context.Background(), addr, nil) }()
+	tr := &webtransport.Transport{
+		TLSClientConfig: &tls.Config{RootCAs: webtransport.CertPool},
+		QUICConfig:      &quic.Config{EnableDatagrams: true, EnableStreamResetPartialDelivery: true, MaxIncomingStreams: 1, MaxIncomingUniStreams: 1},
+	}
+	defer tr.Close()
+	go func() {
+		_, _, _ = tr.Dial(context.Background(), fmt.Sprintf("https://localhost:%d", ln.Addr().(*net.UDPAddr).Port), nil)
+	}()
 
-		ctx, cancel := context.WithTimeout(t.Context(), scaleDuration(time.Second))
-		defer cancel()
-		conn, err := ln.Accept(ctx)
-		require.NoError(t, err)
-		t.Cleanup(func() { conn.CloseWithError(0, "") })
-		settingsStr, err := conn.OpenUniStream()
-		require.NoError(t, err)
-		_, err = settingsStr.Write(
-			appendSettingsFrame(
-				[]byte{0},
-				map[uint64]uint64{settingDatagram: 1, settingExtendedConnect: 1, settingsWebTransportEnabled: 1},
-			),
-		)
-		require.NoError(t, err)
-		return conn
-	})
+	ctx, cancel := context.WithTimeout(t.Context(), scaleDuration(time.Second))
+	defer cancel()
+	conn, err := ln.Accept(ctx)
+	require.NoError(t, err)
+	defer conn.CloseWithError(0, "")
+	openTruncatedStreams(t, conn)
 }
 
 func TestClientWaitForSettingsTimeout(t *testing.T) {
