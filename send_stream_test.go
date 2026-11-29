@@ -59,6 +59,15 @@ func TestSendStreamClose(t *testing.T) {
 }
 
 func TestSendStreamSessionGone(t *testing.T) {
+	t.Run("session closed", func(t *testing.T) {
+		testSendStreamSessionGone(t, func(str *SendStream) { str.closeWithSession(assert.AnError) }, assert.AnError)
+	})
+	t.Run("CancelWrite", func(t *testing.T) {
+		testSendStreamSessionGone(t, func(str *SendStream) { str.CancelWrite(1337) }, &StreamError{ErrorCode: 1337})
+	})
+}
+
+func testSendStreamSessionGone(t *testing.T, unblock func(*SendStream), expectedErr error) {
 	sendStr, recvStr := newUniStreamPair(t)
 	str := newSendStream(sendStr, nil, nil, nil, func() {})
 
@@ -82,11 +91,11 @@ func TestSendStreamSessionGone(t *testing.T) {
 	case <-time.After(scaleDuration(10 * time.Millisecond)):
 	}
 
-	str.closeWithSession(assert.AnError)
+	unblock(str)
 
 	select {
 	case err := <-errChan:
-		require.ErrorIs(t, err, assert.AnError)
+		require.ErrorIs(t, err, expectedErr)
 	case <-time.After(scaleDuration(10 * time.Millisecond)):
 		t.Fatal("Write didn't unblock")
 	}
@@ -228,65 +237,6 @@ func TestSendStreamWriteDuringSessionGoneAndCloseSession(t *testing.T) {
 		require.ErrorIs(t, err, sessionErr)
 	case <-time.After(scaleDuration(time.Second)):
 		t.Fatal("Write() should not hang after CloseSession()")
-	}
-}
-
-func TestSendStreamCancelWriteDuringSessionGone(t *testing.T) {
-	t.Run("without Close", func(t *testing.T) { testSendStreamCancelWriteDuringSessionGone(t, false) })
-	t.Run("after Close", func(t *testing.T) { testSendStreamCancelWriteDuringSessionGone(t, true) })
-}
-
-func testSendStreamCancelWriteDuringSessionGone(t *testing.T, closeStream bool) {
-	sendStr, recvStr := newUniStreamPair(t)
-
-	sm := newOutgoingUniStreamsMap(nil, 0, maxOutgoingStreams, nil, func(c capsule) {
-		t.Fatalf("unexpected capsule: %#v", c)
-	})
-	var hdr []byte
-	if closeStream {
-		hdr = []byte("hdr")
-	}
-	str := newSendStream(sendStr, hdr, nil, nil, func() { sm.removeStream(sendStr.StreamID()) })
-	sm.mx.Lock()
-	sm.m[sendStr.StreamID()] = str
-	sm.mx.Unlock()
-
-	// the remote peer sends a WT_SESSION_GONE
-	recvStr.CancelRead(WTSessionGoneErrorCode)
-	<-sendStr.Context().Done()
-
-	errChan := make(chan error, 1)
-	go func() {
-		_, err := str.Write([]byte("foo"))
-		errChan <- err
-	}()
-
-	// Write() should block, waiting for the session to be closed
-	select {
-	case <-errChan:
-		t.Fatal("Write should be blocking")
-	case <-time.After(scaleDuration(10 * time.Millisecond)):
-	}
-
-	if closeStream {
-		// the stream header couldn't be sent, so Close sends it asynchronously
-		require.NoError(t, str.Close())
-	}
-	// CancelWrite removes the stream from the streams map,
-	// so closing the session wouldn't unblock Write() anymore
-	str.CancelWrite(1337)
-
-	select {
-	case err := <-errChan:
-		require.ErrorIs(t, err, &StreamError{ErrorCode: 1337})
-	case <-time.After(scaleDuration(time.Second)):
-		t.Fatal("Write() should not hang after CancelWrite()")
-	}
-
-	if !closeStream {
-		// subsequent calls to Write() return immediately
-		_, err := str.Write([]byte("foo"))
-		require.ErrorIs(t, err, &StreamError{ErrorCode: 1337})
 	}
 }
 

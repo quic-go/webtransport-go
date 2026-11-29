@@ -44,11 +44,10 @@ type SendStream struct {
 	onClose func() // to remove the stream from the streamsMap
 
 	closeOnce sync.Once
-	closed    chan struct{}
-	closeErr  error
-
-	cancelCtx context.Context // canceled when CancelWrite is called
-	cancel    context.CancelCauseFunc
+	// Canceled by closeWithSession and CancelWrite.
+	// Write blocked on a WT_SESSION_GONE returns the cause.
+	closeCtx    context.Context
+	closeCancel context.CancelCauseFunc
 
 	deadlineMu       sync.Mutex
 	writeDeadline    time.Time
@@ -62,14 +61,13 @@ func newSendStream(
 	queueCapsule func(capsule),
 	onClose func(),
 ) *SendStream {
-	cancelCtx, cancel := context.WithCancelCause(context.Background())
+	closeCtx, closeCancel := context.WithCancelCause(context.Background())
 	return &SendStream{
 		str:          str,
 		fc:           fc,
 		queueCapsule: queueCapsule,
-		closed:       make(chan struct{}),
-		cancelCtx:    cancelCtx,
-		cancel:       cancel,
+		closeCtx:     closeCtx,
+		closeCancel:  closeCancel,
 		streamHdr:    hdr,
 		onClose:      onClose,
 	}
@@ -121,10 +119,8 @@ func (s *SendStream) handleSessionGoneError() error {
 			}
 		}
 		select {
-		case <-s.closed:
-			return s.closeErr
-		case <-s.cancelCtx.Done():
-			return context.Cause(s.cancelCtx)
+		case <-s.closeCtx.Done():
+			return context.Cause(s.closeCtx)
 		case <-timerCh:
 			return os.ErrDeadlineExceeded
 		case <-s.deadlineNotifyCh:
@@ -230,7 +226,7 @@ func (s *SendStream) maybeSendStreamHeader() error {
 // Write will unblock immediately, and future calls to Write will fail.
 // When called multiple times it is a no-op.
 func (s *SendStream) CancelWrite(e StreamErrorCode) {
-	s.cancel(&StreamError{ErrorCode: e})
+	s.closeCancel(&StreamError{ErrorCode: e})
 
 	// if a Goroutine is already sending the header, return immediately
 	s.streamHdrMu.Lock()
@@ -264,9 +260,8 @@ func (s *SendStream) CancelWrite(e StreamErrorCode) {
 
 func (s *SendStream) closeWithSession(err error) {
 	s.closeOnce.Do(func() {
-		s.closeErr = err
 		s.str.CancelWrite(WTSessionGoneErrorCode)
-		close(s.closed)
+		s.closeCancel(err)
 	})
 }
 
