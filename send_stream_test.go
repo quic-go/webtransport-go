@@ -100,13 +100,50 @@ func testSendStreamSessionGone(t *testing.T, unblock func(*SendStream), expected
 	}
 }
 
-func TestSendStreamClosed(t *testing.T) {
-	sendStr, _ := newUniStreamPair(t)
-	str := newSendStream(sendStr, nil, nil, nil, func() {})
+type ctxSendStream struct {
+	*quic.SendStream
+	ctx context.Context
+}
+
+func (s ctxSendStream) Context() context.Context { return s.ctx }
+
+func TestSendStreamContext(t *testing.T) {
+	type ctxKey struct{}
+	sendStr, recvStr := newUniStreamPair(t)
+	str := newSendStream(ctxSendStream{sendStr, context.WithValue(sendStr.Context(), ctxKey{}, "foo")}, nil, nil, nil, func() {})
+	require.Equal(t, "foo", str.Context().Value(ctxKey{}))
+	recvStr.CancelRead(webtransportCodeToHTTPCode(42))
+	select {
+	case <-str.Context().Done():
+		require.ErrorIs(t, context.Cause(str.Context()), &StreamError{ErrorCode: 42, Remote: true})
+	case <-time.After(scaleDuration(time.Second)):
+		t.Fatal("context not canceled")
+	}
+
+	sendStr, _ = newUniStreamPair(t)
+	str = newSendStream(sendStr, nil, nil, nil, func() {})
 	require.NoError(t, str.Close())
-	require.ErrorIs(t, context.Cause(str.Context()), ErrStreamClosed)
 	_, err := str.Write([]byte("foo"))
 	require.ErrorIs(t, err, ErrStreamClosed)
+
+	for _, tc := range []struct {
+		stop        func(*SendStream)
+		expectedErr error
+	}{
+		{func(s *SendStream) { s.Close() }, ErrStreamClosed},
+		{func(s *SendStream) { s.CancelWrite(42) }, &StreamError{ErrorCode: 42}},
+		{func(s *SendStream) { s.closeWithSession(assert.AnError) }, assert.AnError},
+	} {
+		sendStr, recvStr := newUniStreamPair(t)
+		str := newSendStream(sendStr, nil, nil, nil, func() {})
+		// after a WT_SESSION_GONE, the context is only canceled when the session or the stream is closed
+		recvStr.CancelRead(WTSessionGoneErrorCode)
+		<-sendStr.Context().Done()
+		time.Sleep(scaleDuration(10 * time.Millisecond))
+		require.NoError(t, str.Context().Err())
+		tc.stop(str)
+		require.ErrorIs(t, context.Cause(str.Context()), tc.expectedErr)
+	}
 }
 
 func TestSendStreamSessionGoneDeadline(t *testing.T) {
