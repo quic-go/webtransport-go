@@ -314,6 +314,34 @@ func TestMaxStreamsCapsuleDecreaseClosesSession(t *testing.T) {
 	require.ErrorContains(t, err, errMaxStreamsNotIncreased.Error())
 }
 
+func TestSessionCloseContextCause(t *testing.T) {
+	b := (closeSessionCapsule{ErrorCode: 1337, Message: "foobar"}).Append(nil)
+
+	sess := newSession(
+		context.Background(),
+		42,
+		nil,
+		mockHTTP3Stream{bytes.NewReader(b)},
+		"",
+		sessionFlowControl{},
+	)
+	select {
+	case <-sess.Context().Done():
+	case <-time.After(time.Second):
+		t.Fatal("timeout")
+	}
+
+	sess.closeMx.Lock()
+	closeErr := sess.closeErr
+	sess.closeMx.Unlock()
+
+	require.Error(t, closeErr)
+	require.Equal(t, closeErr, context.Cause(sess.Context()))
+	require.ErrorIs(t, context.Cause(sess.Context()), &SessionError{Remote: true, ErrorCode: 1337, Message: "foobar"})
+	// Err must still report cancellation; only the cause carries the close error.
+	require.ErrorIs(t, sess.Context().Err(), context.Canceled)
+}
+
 func TestSessionSendsQueuedCapsules(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
