@@ -18,7 +18,7 @@ jobs:
       id: setup-chrome
       with:
         chrome-version: ${{ env.CHROME_VERSION }}
-    - uses: nanasess/setup-chromedriver@e913548694400f275b4070efcd90f47dbbc8914c # v3.0.0
+    - uses: nanasess/setup-chromedriver@7e553dedcb968f1fde07d1566c39f3f97ea60b5b # v3.1.0
       with:
         chromedriver-version: ${{ env.CHROME_VERSION }}
     - uses: actions/setup-go@v7
