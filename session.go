@@ -81,7 +81,7 @@ func newSession(
 	applicationProtocol string,
 	fc sessionFlowControl,
 ) *Session {
-	ctx, ctxCancel := context.WithCancel(ctx)
+	ctx, ctxCancel := context.WithCancelCause(ctx)
 	c := &Session{
 		sessionID:           sessionID,
 		conn:                conn,
@@ -128,7 +128,12 @@ func newSession(
 	// Cancelling ctx when the reader exits is enough:
 	// whenever the writer exits, the read side was canceled as well.
 	go func() {
-		defer ctxCancel()
+		defer func() {
+			c.closeMx.Lock()
+			closeErr := c.closeErr
+			c.closeMx.Unlock()
+			ctxCancel(closeErr)
+		}()
 		c.readFromConnectStream()
 	}()
 	return c
