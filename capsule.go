@@ -32,6 +32,7 @@ type capsule interface {
 
 // parseNextCapsule parses Capsules sent on the request stream.
 // It returns the next known Capsule, skipping unknown Capsules.
+// It only returns io.EOF if the stream ends between two Capsules.
 func parseNextCapsule(parser *http3.CapsuleParser) (capsule, error) {
 	for {
 		typ, capsuleReader, err := parser.Next()
@@ -102,7 +103,7 @@ type closeSessionCapsule struct {
 func parseCloseSessionCapsule(r http3.CapsuleReader) (closeSessionCapsule, error) {
 	var b [4]byte
 	if _, err := io.ReadFull(r, b[:]); err != nil {
-		return closeSessionCapsule{}, err
+		return closeSessionCapsule{}, toUnexpectedEOF(err)
 	}
 	msg, err := io.ReadAll(io.LimitReader(r, maxCloseCapsuleErrorMsgLen))
 	if err != nil {
@@ -202,7 +203,7 @@ func (c streamsBlockedUniCapsule) Append(b []byte) []byte {
 func parseDataBlockedCapsule(r http3.CapsuleReader) (uint64, error) {
 	maxData, err := quicvarint.Read(r)
 	if err != nil {
-		return 0, err
+		return 0, toUnexpectedEOF(err)
 	}
 	if r.Remaining() != 0 {
 		return 0, errors.New("WT_DATA_BLOCKED capsule has trailing data")
@@ -213,7 +214,7 @@ func parseDataBlockedCapsule(r http3.CapsuleReader) (uint64, error) {
 func parseMaxDataCapsule(r http3.CapsuleReader) (uint64, error) {
 	maxData, err := quicvarint.Read(r)
 	if err != nil {
-		return 0, err
+		return 0, toUnexpectedEOF(err)
 	}
 	if r.Remaining() != 0 {
 		return 0, errors.New("WT_MAX_DATA capsule has trailing data")
@@ -224,7 +225,7 @@ func parseMaxDataCapsule(r http3.CapsuleReader) (uint64, error) {
 func parseMaxStreamsCapsule(r http3.CapsuleReader) (uint64, error) {
 	maxStreams, err := quicvarint.Read(r)
 	if err != nil {
-		return 0, err
+		return 0, toUnexpectedEOF(err)
 	}
 	if r.Remaining() != 0 {
 		return 0, errors.New("WT_MAX_STREAMS capsule has trailing data")
@@ -238,7 +239,7 @@ func parseMaxStreamsCapsule(r http3.CapsuleReader) (uint64, error) {
 func parseStreamsBlockedCapsule(r http3.CapsuleReader) (uint64, error) {
 	maxStreams, err := quicvarint.Read(r)
 	if err != nil {
-		return 0, err
+		return 0, toUnexpectedEOF(err)
 	}
 	if r.Remaining() != 0 {
 		return 0, errors.New("WT_STREAMS_BLOCKED capsule has trailing data")
@@ -247,6 +248,15 @@ func parseStreamsBlockedCapsule(r http3.CapsuleReader) (uint64, error) {
 		return 0, errors.New("WT_STREAMS_BLOCKED value too large")
 	}
 	return maxStreams, nil
+}
+
+// toUnexpectedEOF converts the io.EOF returned at the end of a capsule that is too short.
+// This allows callers of parseNextCapsule to distinguish it from the end of the stream.
+func toUnexpectedEOF(err error) error {
+	if errors.Is(err, io.EOF) {
+		return io.ErrUnexpectedEOF
+	}
+	return err
 }
 
 // truncateUTF8 cuts a string to max n bytes without breaking UTF-8 characters.
