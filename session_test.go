@@ -314,6 +314,41 @@ func TestMaxStreamsCapsuleDecreaseClosesSession(t *testing.T) {
 	require.ErrorContains(t, err, errMaxStreamsNotIncreased.Error())
 }
 
+func TestStreamLimitTooLarge(t *testing.T) {
+	for _, c := range []capsule{
+		maxStreamsBidiCapsule{MaximumStreams: maxStreamsLimit + 1},
+		maxStreamsUniCapsule{MaximumStreams: maxStreamsLimit + 1},
+		streamsBlockedBidiCapsule{MaximumStreams: maxStreamsLimit + 1},
+		streamsBlockedUniCapsule{MaximumStreams: maxStreamsLimit + 1},
+	} {
+		// The WT_CLOSE_SESSION capsule is only processed if the first capsule is ignored.
+		b := closeSessionCapsule{ErrorCode: 42}.Append(c.Append(nil))
+		for flowControlEnabled, expected := range map[bool]error{
+			true:  &http3.Error{ErrorCode: http3.ErrCode(WTFlowControlErrorCode)},
+			false: &SessionError{Remote: true, ErrorCode: 42},
+		} {
+			sess := newSession(
+				context.Background(),
+				42,
+				nil,
+				mockHTTP3Stream{bytes.NewReader(b)},
+				"",
+				sessionFlowControl{Enabled: flowControlEnabled},
+			)
+			select {
+			case <-sess.Context().Done():
+			case <-time.After(time.Second):
+				t.Fatal("timeout")
+			}
+
+			sess.closeMx.Lock()
+			err := sess.closeErr
+			sess.closeMx.Unlock()
+			require.ErrorIs(t, err, expected, "%T, flow control enabled: %t", c, flowControlEnabled)
+		}
+	}
+}
+
 func TestSessionSendsQueuedCapsules(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()

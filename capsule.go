@@ -3,6 +3,7 @@ package webtransport
 import (
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"unicode/utf8"
 
@@ -25,6 +26,10 @@ const (
 const maxCloseCapsuleErrorMsgLen = 1024
 
 const maxStreamsLimit = 1 << 60
+
+// errStreamLimitTooLarge is returned for WT_MAX_STREAMS and WT_STREAMS_BLOCKED capsules
+// that exceed maxStreamsLimit. The capsule has been fully consumed.
+var errStreamLimitTooLarge = errors.New("value too large")
 
 type capsule interface {
 	Append([]byte) []byte
@@ -230,7 +235,7 @@ func parseMaxStreamsCapsule(r http3.CapsuleReader) (uint64, error) {
 		return 0, errors.New("WT_MAX_STREAMS capsule has trailing data")
 	}
 	if maxStreams > maxStreamsLimit {
-		return 0, errors.New("WT_MAX_STREAMS value too large")
+		return 0, fmt.Errorf("WT_MAX_STREAMS %w", errStreamLimitTooLarge)
 	}
 	return maxStreams, nil
 }
@@ -244,7 +249,7 @@ func parseStreamsBlockedCapsule(r http3.CapsuleReader) (uint64, error) {
 		return 0, errors.New("WT_STREAMS_BLOCKED capsule has trailing data")
 	}
 	if maxStreams > maxStreamsLimit {
-		return 0, errors.New("WT_STREAMS_BLOCKED value too large")
+		return 0, fmt.Errorf("WT_STREAMS_BLOCKED %w", errStreamLimitTooLarge)
 	}
 	return maxStreams, nil
 }
