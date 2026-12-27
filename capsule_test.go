@@ -181,6 +181,21 @@ func TestParseStreamsBlockedCapsuleTooLarge(t *testing.T) {
 	require.ErrorContains(t, err, "WT_STREAMS_BLOCKED value too large")
 }
 
+func TestParseTruncatedCapsules(t *testing.T) {
+	for _, typ := range []http3.CapsuleType{
+		closeSessionCapsuleType,
+		maxDataCapsuleType,
+		maxStreamsBidiCapsuleType,
+		dataBlockedCapsuleType,
+		streamsBlockedBidiCapsuleType,
+	} {
+		var b bytes.Buffer
+		require.NoError(t, http3.WriteCapsule(&b, typ, nil))
+		_, err := parseNextCapsule(http3.NewCapsuleParser(&b))
+		require.ErrorIs(t, err, io.ErrUnexpectedEOF, "capsule type %#x", typ)
+	}
+}
+
 func TestParseDataBlockedCapsuleTrailingData(t *testing.T) {
 	b := quicvarint.Append(nil, uint64(dataBlockedCapsuleType))
 	b = quicvarint.Append(b, uint64(quicvarint.Len(42)+1))
