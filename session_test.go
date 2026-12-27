@@ -243,6 +243,26 @@ func TestCapsuleParseErrorClosesSessionWithDatagramError(t *testing.T) {
 	require.ErrorContains(t, err, "trailing data")
 }
 
+func TestConnectStreamFINClosesSession(t *testing.T) {
+	for _, tc := range []struct {
+		data     []byte
+		expected error
+	}{
+		{data: nil, expected: &SessionError{Remote: true}},
+		// a zero-length WT_CLOSE_SESSION capsule is malformed, not a clean close
+		{data: []byte{0x68, 0x43, 0}, expected: &http3.Error{ErrorCode: http3.ErrCodeDatagramError}},
+	} {
+		sess := newSession(context.Background(), 42, nil, mockHTTP3Stream{bytes.NewReader(tc.data)}, "", sessionFlowControl{})
+		select {
+		case <-sess.Context().Done():
+		case <-time.After(time.Second):
+			t.Fatal("timeout")
+		}
+		_, err := sess.AcceptStream(context.Background())
+		require.ErrorIs(t, err, tc.expected)
+	}
+}
+
 func TestForbiddenStreamDataFlowControlCapsulesCloseSession(t *testing.T) {
 	for _, tc := range []struct {
 		name string
