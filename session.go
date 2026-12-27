@@ -128,13 +128,8 @@ func newSession(
 	// Cancelling ctx when the reader exits is enough:
 	// whenever the writer exits, the read side was canceled as well.
 	go func() {
-		defer func() {
-			c.closeMx.Lock()
-			closeErr := c.closeErr
-			c.closeMx.Unlock()
-			ctxCancel(closeErr)
-		}()
 		c.readFromConnectStream()
+		ctxCancel(c.closeErr) // the reader only returns once the session is closed
 	}()
 	return c
 }
@@ -307,7 +302,8 @@ func (s *Session) addIncomingUniStream(qstr *quic.ReceiveStream, streamHeaderLen
 	}
 }
 
-// Context returns a context that is closed when the session is closed.
+// Context returns a context that is canceled when the session is closed.
+// The cancellation cause is the error that closed the session.
 func (s *Session) Context() context.Context {
 	return s.ctx
 }

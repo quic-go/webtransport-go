@@ -647,6 +647,7 @@ func TestCloseStreamsOnSessionClose(t *testing.T) {
 		require.NoError(t, err)
 		<-accepted
 		sess.CloseWithError(errorCode, "error message")
+		errChan <- context.Cause(sess.Context())
 
 		_, err = str.Read([]byte{0})
 		errChan <- err
@@ -670,6 +671,8 @@ func TestCloseStreamsOnSessionClose(t *testing.T) {
 	ustr.Read(make([]byte, 6)) // read the foobar
 	_, err = ustr.Read([]byte{0})
 	require.ErrorIs(t, err, expectedErr)
+	<-sess.Context().Done()
+	require.ErrorIs(t, context.Cause(sess.Context()), expectedErr)
 
 	// check the errors returned on the server side
 	for err := range errChan {
