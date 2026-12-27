@@ -3,12 +3,15 @@ package webtransport
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"io"
 	"strings"
 	"testing"
 
 	"github.com/quic-go/quic-go/http3"
 	"github.com/quic-go/quic-go/quicvarint"
+
+	ossfuzzseeds "github.com/quic-go/go-ossfuzz-seeds"
 
 	"github.com/stretchr/testify/require"
 )
@@ -249,4 +252,42 @@ func TestTruncateUTF8(t *testing.T) {
 	require.Equal(t, "Go", truncateUTF8(input, 2))
 	require.Equal(t, "G", truncateUTF8(input, 1))
 	require.Equal(t, "", truncateUTF8(input, 0))
+}
+
+func FuzzParseCapsules(f *testing.F) {
+	corpus := ossfuzzseeds.New(f)
+
+	var all bytes.Buffer
+	require.NoError(f, http3.WriteCapsule(&all, 0x1337, []byte("unknown")))
+	for _, c := range []capsule{
+		maxDataCapsule{MaximumData: 1337},
+		maxStreamsBidiCapsule{MaximumStreams: 10},
+		maxStreamsUniCapsule{MaximumStreams: maxStreamsLimit},
+		dataBlockedCapsule{MaximumData: 1337},
+		streamsBlockedBidiCapsule{MaximumStreams: 10},
+		streamsBlockedUniCapsule{MaximumStreams: 10},
+		closeSessionCapsule{ErrorCode: 42, Message: "foobar"},
+	} {
+		b := c.Append(nil)
+		corpus.Add(b)
+		all.Write(b)
+	}
+	corpus.Add(all.Bytes())
+
+	f.Fuzz(func(t *testing.T, data []byte) {
+		r := bytes.NewReader(data)
+		parser := http3.NewCapsuleParser(r)
+		for {
+			c, err := parseNextCapsule(parser)
+			if errors.Is(err, io.EOF) {
+				require.Zero(t, r.Len(), "io.EOF before the end of the stream")
+			}
+			if err != nil {
+				return
+			}
+			parsed, err := parseNextCapsule(http3.NewCapsuleParser(bytes.NewReader(c.Append(nil))))
+			require.NoError(t, err)
+			require.Equal(t, c, parsed)
+		}
+	})
 }
