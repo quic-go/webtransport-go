@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+
+	"github.com/quic-go/quic-go/quicvarint"
 )
 
 var errMaxDataNotIncreased = errors.New("webtransport: WT_MAX_DATA capsule didn't increase data limit")
@@ -97,7 +99,7 @@ func (f *incomingDataFlowController) AddBytesRead(n int64) error {
 		return nil
 	}
 
-	maxData := f.bytesRead + f.receiveWindow
+	maxData := min(f.bytesRead+f.receiveWindow, quicvarint.Max)
 	if maxData == f.maxData {
 		return nil
 	}

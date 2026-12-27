@@ -3,6 +3,8 @@ package webtransport
 import (
 	"testing"
 
+	"github.com/quic-go/quic-go/quicvarint"
+
 	"github.com/stretchr/testify/require"
 )
 
@@ -60,4 +62,15 @@ func TestIncomingDataFlowController(t *testing.T) {
 	require.NoError(t, fc.AddBytesRead(1))
 	require.Equal(t, []int64{10}, updates)
 	require.Error(t, fc.AddBytesRead(9))
+}
+
+func TestIncomingDataFlowControllerMaxDataLimit(t *testing.T) {
+	var updates []int64
+	fc := newIncomingDataFlowController(1<<60, 3<<60, func(maxData int64) { updates = append(updates, maxData) })
+
+	require.NoError(t, fc.AddBytesRead(1<<60))
+	require.Equal(t, []int64{quicvarint.Max}, updates)
+	// the limit can't be increased any further
+	require.NoError(t, fc.AddBytesRead(1<<60))
+	require.Len(t, updates, 1)
 }
