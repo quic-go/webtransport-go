@@ -138,3 +138,17 @@ func TestIncomingStreamsMapRejectsStreamOverLimit(t *testing.T) {
 	require.ErrorIs(t, err, &http3.Error{ErrorCode: http3.ErrCode(WTFlowControlErrorCode)})
 	require.ErrorContains(t, err, "peer opened more than 1 streams")
 }
+
+func TestAcceptQueueMultipleConsumers(t *testing.T) {
+	q := newAcceptQueue[int]()
+	for i := range 3 {
+		q.add(i)
+	}
+	// every item needs to wake up a consumer, even if all consumers found the queue empty before
+	for range 3 {
+		require.Len(t, q.c, 1)
+		<-q.c
+		_, ok := q.next()
+		require.True(t, ok)
+	}
+}
