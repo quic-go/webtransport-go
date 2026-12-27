@@ -4,10 +4,12 @@ import (
 	"context"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/quic-go/quic-go"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -283,5 +285,41 @@ func TestOutgoingStreamsMapQueueBlockedCanCloseSession(t *testing.T) {
 		require.ErrorAs(t, err, &limitErr)
 	case <-time.After(time.Second):
 		t.Fatal("timeout")
+	}
+}
+
+// Every waiter depends on the previous one to pass on the wake-up: The first one is canceled,
+// the second one leaves room for the third one, and one of their streams fails to open.
+func TestOutgoingStreamsMapOpenStreamSyncUnblocksNext(t *testing.T) {
+	// The first waiter randomly notices either the cancellation or the wake-up first.
+	for range 50 {
+		synctest.Test(t, func(t *testing.T) {
+			var calls atomic.Int32
+			unblock := make(chan struct{})
+			streams := newOutgoingStreamsMap(
+				0,
+				nil,
+				func(context.Context) (*outgoingStreamForTests, quic.StreamID, error) {
+					if calls.Add(1) == 2 {
+						return nil, invalidStreamID, assert.AnError
+					}
+					return &outgoingStreamForTests{}, 0, nil
+				},
+				func(uint64) { <-unblock }, // holds the first waiter right before it starts waiting
+			)
+			ctx, cancel := context.WithCancel(t.Context())
+			go streams.OpenStreamSync(ctx)
+			synctest.Wait()
+			for range 3 {
+				go streams.OpenStreamSync(t.Context())
+			}
+			synctest.Wait()
+
+			cancel()
+			require.NoError(t, streams.UpdateStreamLimit(2))
+			close(unblock)
+			synctest.Wait()
+			require.Equal(t, int32(3), calls.Load())
+		})
 	}
 }
