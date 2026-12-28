@@ -235,10 +235,7 @@ func TestCapsuleParseErrorClosesSessionWithDatagramError(t *testing.T) {
 		t.Fatal("timeout")
 	}
 
-	sess.closeMx.Lock()
-	err := sess.closeErr
-	sess.closeMx.Unlock()
-
+	err := context.Cause(sess.Context())
 	require.ErrorIs(t, err, &http3.Error{ErrorCode: http3.ErrCodeDatagramError})
 	require.ErrorContains(t, err, "trailing data")
 }
@@ -278,10 +275,7 @@ func TestForbiddenStreamDataFlowControlCapsulesCloseSession(t *testing.T) {
 				t.Fatal("timeout")
 			}
 
-			sess.closeMx.Lock()
-			err := sess.closeErr
-			sess.closeMx.Unlock()
-
+			err := context.Cause(sess.Context())
 			require.ErrorIs(t, err, &http3.Error{ErrorCode: http3.ErrCodeDatagramError})
 			require.ErrorContains(t, err, tc.msg)
 		})
@@ -306,10 +300,7 @@ func TestMaxStreamsCapsuleDecreaseClosesSession(t *testing.T) {
 		t.Fatal("timeout")
 	}
 
-	sess.closeMx.Lock()
-	err := sess.closeErr
-	sess.closeMx.Unlock()
-
+	err := context.Cause(sess.Context())
 	require.ErrorIs(t, err, &http3.Error{ErrorCode: http3.ErrCode(WTFlowControlErrorCode)})
 	require.ErrorContains(t, err, errMaxStreamsNotIncreased.Error())
 }
