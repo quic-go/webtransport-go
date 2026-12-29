@@ -30,7 +30,10 @@ func (q *acceptQueue[T]) add(str T) {
 	q.mx.Lock()
 	q.queue = append(q.queue, str)
 	q.mx.Unlock()
+	q.signal()
+}
 
+func (q *acceptQueue[T]) signal() {
 	select {
 	case q.c <- struct{}{}:
 	default:
@@ -46,6 +49,10 @@ func (q *acceptQueue[T]) next() (T, bool) {
 	}
 	str := q.queue[0]
 	q.queue = q.queue[1:]
+	if len(q.queue) > 0 {
+		// The channel holds at most one notification. Wake up the next consumer.
+		q.signal()
+	}
 	return str, true
 }
 
