@@ -138,6 +138,12 @@ func (s *Session) readFromConnectStream() {
 	parser := http3.NewCapsuleParser(s.str)
 	for {
 		c, err := parseNextCapsule(parser)
+		if err == io.EOF {
+			// A FIN without a WT_CLOSE_SESSION capsule is equivalent to
+			// a WT_CLOSE_SESSION capsule with error code 0 and an empty message.
+			s.closeWithError(&SessionError{Remote: true}, nil)
+			return
+		}
 		if errors.Is(err, errStreamLimitTooLarge) {
 			if !s.flowControlEnabled {
 				continue
